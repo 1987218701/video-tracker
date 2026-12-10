@@ -512,10 +512,12 @@ def import_chapters(item_id):
             ).fetchone()[0] or 0
 
         completed_all = 1 if bool(data.get('completed_all')) else 0
+        completed_count = _clean_int(data.get('completed_count')) or 0
         for i, title in enumerate(titles, 1):
+            done = completed_all or (1 if i <= completed_count else 0)
             db.execute(
                 'INSERT INTO chapters (item_id, seq, title, completed) VALUES (?, ?, ?, ?)',
-                (item_id, start + i, title, completed_all),
+                (item_id, start + i, title, done),
             )
         add_history(db, item_id, 'chapter', f'导入目录，共 {len(titles)} 章')
         db.commit()
@@ -526,6 +528,34 @@ def import_chapters(item_id):
         return jsonify([dict(ch) for ch in rows]), 201
     except Exception as e:
         print(f"Error in import_chapters: {e}")
+        return jsonify({'error': 'Internal error'}), 500
+
+
+@bp.route('/items/<int:item_id>/chapters/set-progress', methods=['POST'])
+def set_chapter_progress(item_id):
+    """按「已看章节数」同步章节完成状态：前 N 章标记完成，其余取消。"""
+    try:
+        db = get_db()
+        row = db.execute('SELECT * FROM items WHERE id = ?', (item_id,)).fetchone()
+        if row is None:
+            return jsonify({'error': 'not found'}), 404
+        data = request.get_json()
+        if not data:
+            return jsonify({'error': 'body is empty'}), 400
+        count = _clean_int(data.get('count')) or 0
+        db.execute('UPDATE chapters SET completed = 0 WHERE item_id = ?', (item_id,))
+        db.execute(
+            'UPDATE chapters SET completed = 1 WHERE item_id = ? AND seq <= ?',
+            (item_id, count),
+        )
+        add_history(db, item_id, 'chapter', f'更新阅读进度：已看 {count} 章')
+        db.commit()
+        rows = db.execute(
+            'SELECT * FROM chapters WHERE item_id = ? ORDER BY seq ASC', (item_id,)
+        ).fetchall()
+        return jsonify([dict(ch) for ch in rows])
+    except Exception as e:
+        print(f"Error in set_chapter_progress: {e}")
         return jsonify({'error': 'Internal error'}), 500
 
 

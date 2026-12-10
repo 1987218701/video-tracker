@@ -324,8 +324,9 @@
                     <label class="form-label">
                         分类
                         <span v-if="form.type === 'video'" class="form-label-note">可多选；「电影 / 电视剧」决定进度模式</span>
+                        <span v-else-if="form.type === 'book'" class="form-label-note">可多选；搜索补全后自动匹配</span>
                     </label>
-                    <div v-if="form.type === 'video'" class="category-tags">
+                    <div v-if="form.type === 'video' || form.type === 'book'" class="category-tags">
                         <button type="button" v-for="c in categoryOptions" :key="c"
                             :class="['category-tag', { active: form.categories.includes(c), format: isFormatTag(c) }]"
                             @click="toggleCategory(c)">{{ c }}</button>
@@ -427,7 +428,30 @@
                         <input type="text" v-model="form.author" class="form-input"
                             placeholder="如 刘慈欣（可选，可由搜索补全）">
                     </div>
-                    <div class="form-row" v-if="!isCompleted">
+                </div>
+
+                <!-- Book: chapter progress (catalog imported) -->
+                <div class="form-section" v-if="form.type === 'book' && !isCompleted && form.total_count">
+                    <div class="section-title">&#x1F4D2; 阅读进度（按章节）</div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label class="form-label">总章节数</label>
+                            <input type="number" v-model="form.total_count" class="form-input"
+                                placeholder="搜索补全自动导入" min="0">
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label">已看章节</label>
+                            <input type="number" v-model="form.current_position" class="form-input"
+                                placeholder="如 8" min="0">
+                        </div>
+                    </div>
+                    <p class="form-hint">目录来自豆瓣，保存后可在详情里逐章勾选；改这里的「已看章节」会同步勾选状态。</p>
+                </div>
+
+                <!-- Book: page progress (no catalog) -->
+                <div class="form-section" v-if="form.type === 'book' && !isCompleted && !form.total_count">
+                    <div class="section-title">&#x1F4D6; 阅读进度（按页数）</div>
+                    <div class="form-row">
                         <div class="form-group">
                             <label class="form-label">总页数</label>
                             <input type="number" v-model="form.total_pages" class="form-input"
@@ -439,7 +463,7 @@
                                 placeholder="如 120" min="0">
                         </div>
                     </div>
-                    <p class="form-hint">在上面用「搜索补全」选书，会自动导入豆瓣目录，保存后可在详情里按章打卡；无目录时按页数记录。</p>
+                    <p class="form-hint">在上面用「搜索补全」选书，可自动导入豆瓣目录并按章节记录进度。</p>
                 </div>
 
                 <div class="form-row">

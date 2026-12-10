@@ -46,8 +46,36 @@ createApp({
 
         const categoryOptionsMap = reactive({
             tutorial: ['编程', '设计', '语言', '音乐', '其他'],
-            book: ['小说', '技术', '历史', '哲学', '传记', '其他'],
+            book: ['小说', '科幻', '悬疑', '推理', '奇幻', '文学', '历史', '传记',
+                '经管', '心理', '哲学', '编程', '技术', '科普', '童话', '爱情', '其他'],
         });
+        // 豆瓣 tags 常为空，用书名 + 简介关键词推断书籍分类（按顺序取前 3 个）
+        const BOOK_CATEGORY_RULES = [
+            ['科幻', /科幻|宇宙|太空|星际|外星|机器人|时光|穿越|未来世界/],
+            ['悬疑', /悬疑|推理|侦探|谋杀|凶手|案件|谜团|惊悚/],
+            ['奇幻', /奇幻|魔法|精灵|巨龙|修仙|玄幻|异世界/],
+            ['历史', /历史|王朝|帝国|古代|春秋|战国|史记|战争史/],
+            ['传记', /传记|自传|回忆录|生平|人物传/],
+            ['经管', /经济|管理|商业|金融|投资|营销|创业|财务/],
+            ['编程', /编程|代码|算法|python|javascript|计算机|软件开发|程序/],
+            ['心理', /心理学|心理|情绪|认知|潜意识|行为心理/],
+            ['哲学', /哲学|思想|伦理|道德|存在主义|形而上/],
+            ['科普', /科普|物理|化学|生物|天文|地质|科学史/],
+            ['童话', /童话|儿童|绘本|寓言|亲子/],
+            ['爱情', /爱情|恋爱|情感小说|言情/],
+            ['文学', /文学|诗歌|散文|随笔|小说集|诺贝尔文学/],
+            ['技术', /技术|工程|机械|电子|建筑|电路/],
+        ];
+        const inferBookCategories = (title, intro, tags) => {
+            const text = ((title || '') + ' ' + (intro || '').slice(0, 400)).toLowerCase();
+            const found = [];
+            (tags || []).forEach(t => { if (t && !found.includes(t)) found.push(t); });
+            BOOK_CATEGORY_RULES.forEach(([cat, re]) => {
+                if (found.length >= 3) return;
+                if (re.test(text) && !found.includes(cat)) found.push(cat);
+            });
+            return found.length ? found.slice(0, 3) : ['其他'];
+        };
         // 豆瓣补全的目录暂存：书籍保存拿到 id 后才能批量写入 chapters 表
         const pendingChapters = ref([]);
         const ensureBookCategoryOptions = (tags) => {
@@ -438,9 +466,9 @@ createApp({
 
         const isFormatTag = (tag) => VIDEO_FORMAT_TAGS.includes(tag);
 
-        // 影视分类多选；电影/电视剧为互斥的形式标签，其余为可叠加的类型标签
+        // 分类多选：影视/书籍通用；电影/电视剧为互斥的形式标签，其余可叠加
         const toggleCategory = (tag) => {
-            if (form.type !== 'video') return;
+            if (form.type !== 'video' && form.type !== 'book') return;
             const idx = form.categories.indexOf(tag);
             if (idx >= 0) {
                 // 至少保留一个形式标签，否则进度模式没有依据
@@ -478,16 +506,19 @@ createApp({
             const opts = categoryOptionsMap[item.type] || [''];
             pendingChapters.value = [];
             // 补全带回的分类可能不在预设下拉里，动态加入，避免编辑时被重置
-            if (item.category && !opts.includes(item.category)) opts.push(item.category);
+            (item.type === 'book' ? (item.category || '').split('、') : [item.category])
+                .forEach(t => { if (t && !opts.includes(t)) opts.push(t); });
             Object.assign(form, {
                 type: item.type, title: item.title, author: item.author ?? '',
-                category: item.type === 'video'
-                    ? '其他'
-                    : (opts.includes(item.category) ? item.category : opts[0]),
-                categories: item.type === 'video' ? splitCategoryTags(item.category) : [],
+                category: item.category || opts[0],
+                categories: (item.type === 'video' || item.type === 'book')
+                    ? splitCategoryTags(item.category) : [],
                 status: item.status,
                 // 用 ?? 保留 0（补全电影时已看时长默认 0）
-                total_count: item.total_count ?? '', current_position: item.current_position ?? '',
+                total_count: item.chapter_total
+                    ? item.chapter_total : (item.total_count ?? ''),
+                current_position: item.chapter_total
+                    ? (item.chapter_done || 0) : (item.current_position ?? ''),
                 current_minutes: item.current_minutes ?? '',
                 total_duration_min: item.total_duration_min ?? '',
                 current_duration_min: item.current_duration_min ?? '',
@@ -527,8 +558,8 @@ createApp({
 
                 const payload = {
                     type: form.type, title: form.title.trim(), author: form.author.trim(),
-                    // 影视多选标签用顿号拼成字符串存储，兼容原有 TEXT 字段与 CSV
-                    category: form.type === 'video'
+                    // 影视/书籍多选标签用顿号拼成字符串存储，兼容原有 TEXT 字段与 CSV
+                    category: (form.type === 'video' || form.type === 'book')
                         ? form.categories.join('、')
                         : form.category,
                     status: form.status,
@@ -568,10 +599,19 @@ createApp({
                             titles: pendingChapters.value,
                             replace: true,
                             completed_all: form.status === '已看完',
+                            completed_count: toNum(form.current_position) || 0,
                         }),
                     });
                     if (!impResp.ok) throw new Error('import chapters failed');
                     pendingChapters.value = [];
+                } else if (form.type === 'book' && editingItem.value
+                    && editingItem.value.chapter_total && saved && saved.id) {
+                    // 编辑已有目录的书：按「已看章节」数字同步勾选状态
+                    const syncResp = await fetch('/api/items/' + saved.id + '/chapters/set-progress', {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ count: toNum(form.current_position) || 0 }),
+                    });
+                    if (!syncResp.ok) throw new Error('sync chapters failed');
                 }
 
                 showToast(editingItem.value ? '更新成功' : '添加成功');
@@ -635,17 +675,22 @@ createApp({
                 if (d.author) form.author = d.author;
                 if (d.total_pages) form.total_pages = d.total_pages;
                 if (d.overview) form.note = d.overview;
-                // 分类：把豆瓣标签加入下拉并取第一个作为分类；没有标签时保留手填值
+                // 分类：豆瓣 tags + 书名/简介关键词推断，自动选中对应类型标签
                 const tags = d.tags || d.categories || [];
-                if (tags.length) {
-                    ensureBookCategoryOptions(tags);
-                    form.category = tags[0];
-                }
-                // 目录：暂存，保存后写入章节表；详情里可逐章打卡
+                const cats = inferBookCategories(d.title, d.overview, tags);
+                ensureBookCategoryOptions(cats);
+                form.categories = cats;
+                form.category = cats.join('、');
+                // 目录：暂存并在弹窗内即时显示总章节数；保存后写入章节表
                 pendingChapters.value = Array.isArray(d.chapters) ? d.chapters.slice(0, 1000) : [];
+                if (pendingChapters.value.length) {
+                    form.total_count = pendingChapters.value.length;
+                    form.current_position = 0;
+                }
                 const chInfo = pendingChapters.value.length
-                    ? '、目录 ' + pendingChapters.value.length + ' 章（保存后可按章打卡）' : '（无目录，按页数）';
-                metadataHint.value = '已填充标题、作者、页数、简介、封面与链接'
+                    ? '、目录 ' + pendingChapters.value.length + ' 章（已看 0 章，可在下方填写）'
+                    : '（无目录，按页数记录）';
+                metadataHint.value = '已填充分类、作者、页数、简介、封面与链接'
                     + (d.publisher ? '（' + d.publisher + '）' : '') + chInfo;
             } catch (e) {
                 metadataHint.value = '基本信息已填充，但详情获取失败，请手动填写页数：'
