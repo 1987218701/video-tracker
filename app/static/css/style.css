@@ -382,6 +382,12 @@ html, body {
     word-break: break-word;
 }
 
+.card-author {
+    font-size: 0.82rem;
+    color: #6b7280;
+    font-weight: 500;
+}
+
 .card-category {
     font-size: 0.8rem;
     color: #9ca3af;
@@ -737,6 +743,13 @@ html, body {
     color: #6b7280;
 }
 
+.detail-author {
+    font-size: 0.92rem;
+    color: #6b7280;
+    font-weight: 500;
+    margin: -8px 0 16px;
+}
+
 .detail-rating { display: flex; gap: 2px; margin-bottom: 16px; }
 
 .detail-progress { margin-bottom: 16px; }
@@ -1015,6 +1028,7 @@ html, body {
 .metadata-info { min-width: 0; }
 .metadata-title { font-size: 0.88rem; font-weight: 600; color: #1a1a2e; }
 .metadata-title span { font-weight: 400; color: #9ca3af; }
+.metadata-sub { font-size: 0.76rem; color: #854F0B; margin-top: 2px; }
 
 .metadata-overview {
     font-size: 0.76rem;

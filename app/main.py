@@ -20,7 +20,7 @@ def find_free_port(start, count=5):
 
 
 if __name__ == '__main__':
-    debug = os.environ.get('DEBUG', 'True').lower() == 'true'
+    debug = os.environ.get('DEBUG', 'False').lower() == 'true'
     env_port = os.environ.get('PORT')
 
     if env_port:

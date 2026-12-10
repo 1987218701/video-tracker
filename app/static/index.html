@@ -227,6 +227,7 @@
                         </div>
 
                         <h3 class="card-title">{{ item.title }}</h3>
+                        <p class="card-author" v-if="item.author">{{ item.author }}</p>
                         <p class="card-category" v-if="item.category">{{ item.category }}</p>
 
                         <div class="card-progress" v-if="getProgressText(item)">
@@ -279,27 +280,31 @@
                     <label class="form-label required">标题</label>
                     <div class="title-row">
                         <input type="text" v-model="form.title" class="form-input" placeholder="名称">
-                        <button v-if="form.type === 'video'" class="btn-mini lookup-btn"
+                        <button v-if="metadataEnabled" class="btn-mini lookup-btn"
                             @click="searchMetadata" :disabled="metadataLoading">
                             {{ metadataLoading ? '搜索中...' : '搜索补全' }}
                         </button>
                     </div>
                     <p v-if="metadataHint" class="form-hint metadata-hint">{{ metadataHint }}</p>
                     <div class="metadata-results" v-if="metadataResults.length">
-                        <div class="metadata-item" v-for="r in metadataResults" :key="r.id"
+                        <div class="metadata-item" v-for="(r, idx) in metadataResults" :key="r.id || idx"
                             @click="applyMetadata(r)">
                             <div class="metadata-poster"
                                 :style="r.cover_url ? {backgroundImage: 'url(' + r.cover_url + ')'} : {}"></div>
                             <div class="metadata-info">
                                 <div class="metadata-title">{{ r.title }} <span v-if="r.year">({{ r.year }})</span></div>
-                                <div class="metadata-overview">{{ r.overview || '暂无简介' }}</div>
+                                <div class="metadata-sub" v-if="r.author">作者：{{ r.author }}</div>
+                                <div class="metadata-overview">{{ r.overview || '点选自动补全详情' }}</div>
                             </div>
                         </div>
                     </div>
-                    <p v-if="metadataEnabled && form.type === 'video'" class="form-hint tmdb-attribution">
+                    <p v-if="form.type === 'video' && metadataConfig.video_enabled" class="form-hint tmdb-attribution">
                         This product uses the TMDB API but is not endorsed or certified by TMDB.
                         Data and poster images from
                         <a href="https://www.themoviedb.org/" target="_blank" rel="noopener noreferrer">TMDB</a>.
+                    </p>
+                    <p v-if="form.type === 'book' && metadataConfig.book_enabled" class="form-hint tmdb-attribution">
+                        图书信息来自 <a href="https://book.douban.com/" target="_blank" rel="noopener noreferrer">豆瓣读书</a>，封面经本站代理加载以避免防盗链。
                     </p>
                 </div>
 
@@ -415,9 +420,14 @@
                 </div>
 
                 <!-- Book fields -->
-                <div class="form-section" v-if="form.type === 'book' && !isCompleted">
-                    <div class="section-title">&#x1F4D6; 书籍进度</div>
-                    <div class="form-row">
+                <div class="form-section" v-if="form.type === 'book'">
+                    <div class="section-title">&#x1F4D6; 书籍信息</div>
+                    <div class="form-group">
+                        <label class="form-label">作者</label>
+                        <input type="text" v-model="form.author" class="form-input"
+                            placeholder="如 刘慈欣（可选，可由搜索补全）">
+                    </div>
+                    <div class="form-row" v-if="!isCompleted">
                         <div class="form-group">
                             <label class="form-label">总页数</label>
                             <input type="number" v-model="form.total_pages" class="form-input"
@@ -484,6 +494,7 @@
                     </span>
                     <span class="detail-category" v-if="detailItem.category">{{ detailItem.category }}</span>
                 </div>
+                <p class="detail-author" v-if="detailItem.author">{{ detailItem.author }}</p>
 
                 <div class="detail-rating" v-if="detailItem.rating">
                     <span v-for="n in 5" :key="n"
@@ -576,6 +587,10 @@
                     <div class="delete-info-row">
                         <span class="delete-info-label">标题</span>
                         <span class="delete-info-value">{{ deletingItem.title }}</span>
+                    </div>
+                    <div class="delete-info-row" v-if="deletingItem.author">
+                        <span class="delete-info-label">作者</span>
+                        <span class="delete-info-value">{{ deletingItem.author }}</span>
                     </div>
                     <div class="delete-info-row" v-if="deletingItem.category">
                         <span class="delete-info-label">分类</span>

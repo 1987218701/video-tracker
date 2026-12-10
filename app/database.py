@@ -43,6 +43,7 @@ ITEM_MIGRATIONS = {
     'cover_url': "TEXT DEFAULT ''",
     'external_url': "TEXT DEFAULT ''",
     'rewatch_count': 'INTEGER DEFAULT 0',
+    'author': "TEXT DEFAULT ''",  # 书籍作者（元数据补全与手动填写共用）
 }
 
 
@@ -71,6 +72,7 @@ def init_db():
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 type TEXT NOT NULL DEFAULT 'video',
                 title TEXT NOT NULL,
+                author TEXT DEFAULT '',
                 category TEXT DEFAULT '',
                 status TEXT DEFAULT '想看',
                 total_count INTEGER DEFAULT NULL,

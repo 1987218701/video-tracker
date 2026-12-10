@@ -101,7 +101,7 @@ createApp({
         const activity = reactive({ days: 182, total: 0, active_days: 0, today: '', series: [] });
         const recentActivity = ref([]);
 
-        const metadataEnabled = ref(false);
+        const metadataConfig = reactive({ video_enabled: false, book_enabled: true });
         const metadataLoading = ref(false);
         const metadataResults = ref([]);
         const metadataHint = ref('');
@@ -109,13 +109,17 @@ createApp({
         const filters = reactive({ keyword: '', status: '', sort: 'updated' });
 
         const defaultForm = () => ({
-            type: 'video', title: '', category: '其他', categories: ['电视剧'], status: '想看',
+            type: 'video', title: '', author: '', category: '其他', categories: ['电视剧'], status: '想看',
             total_count: '', current_position: '', current_minutes: '',
             total_duration_min: '', current_duration_min: '',
             total_pages: '', current_page: '',
             rating: 0, note: '', cover_url: '', external_url: '',
         });
         const form = reactive(defaultForm());
+
+        // 影视需 TMDB key，书籍走豆瓣免 key；据此显示各类型的「搜索补全」按钮
+        const metadataEnabled = computed(() => form.type === 'book'
+            ? metadataConfig.book_enabled : metadataConfig.video_enabled);
 
         const currentTabLabel = computed(() => {
             const t = tabs.find(t => t.key === activeTab.value);
@@ -325,8 +329,13 @@ createApp({
         const loadMetadataConfig = async () => {
             try {
                 const resp = await fetch('/api/metadata/config');
-                metadataEnabled.value = (await resp.json()).enabled === true;
-            } catch (e) { metadataEnabled.value = false; }
+                const data = await resp.json();
+                metadataConfig.video_enabled = data.video_enabled === true;
+                metadataConfig.book_enabled = data.book_enabled === true;
+            } catch (e) {
+                metadataConfig.video_enabled = false;
+                metadataConfig.book_enabled = false;
+            }
         };
 
         const loadStatsPage = async () => {
@@ -450,7 +459,7 @@ createApp({
             editingItem.value = item;
             const opts = categoryOptionsMap[item.type] || [''];
             Object.assign(form, {
-                type: item.type, title: item.title,
+                type: item.type, title: item.title, author: item.author ?? '',
                 category: item.type === 'video'
                     ? '其他'
                     : (opts.includes(item.category) ? item.category : opts[0]),
@@ -496,7 +505,7 @@ createApp({
                 }
 
                 const payload = {
-                    type: form.type, title: form.title.trim(),
+                    type: form.type, title: form.title.trim(), author: form.author.trim(),
                     // 影视多选标签用顿号拼成字符串存储，兼容原有 TEXT 字段与 CSV
                     category: form.type === 'video'
                         ? form.categories.join('、')
@@ -544,7 +553,7 @@ createApp({
             }
         };
 
-        // ---- Metadata lookup (optional TMDB) ----
+        // ---- Metadata lookup (TMDB for video / 豆瓣 for book) ----
         const searchMetadata = async () => {
             metadataResults.value = [];
             metadataHint.value = '';
@@ -553,12 +562,15 @@ createApp({
                 return;
             }
             if (!metadataEnabled.value) {
-                metadataHint.value = '自动补全需配置 TMDB_API_KEY（写在 .env 或 docker-compose.yml 中）；也可以直接填下方的封面图链接与外部链接。';
+                metadataHint.value = form.type === 'book'
+                    ? '豆瓣图书搜索暂不可用，可手动填写下方信息。'
+                    : '自动补全需配置 TMDB_API_KEY（写在 .env 或 docker-compose.yml 中）；也可以直接填下方的封面图链接与外部链接。';
                 return;
             }
             metadataLoading.value = true;
             try {
-                const resp = await fetch('/api/metadata/search?q=' + encodeURIComponent(form.title.trim()));
+                const resp = await fetch('/api/metadata/search?type=' + form.type
+                    + '&q=' + encodeURIComponent(form.title.trim()));
                 const data = await resp.json();
                 if (!resp.ok) { metadataHint.value = data.error || '搜索失败'; return; }
                 metadataResults.value = data.results || [];
@@ -570,25 +582,53 @@ createApp({
             }
         };
 
-        const applyMetadata = async (r) => {
+        const applyBookMetadata = async (r) => {
+            // 书籍：搜索结果先填标题/作者/封面/链接；详情补页数、简介、分类、出版社
+            form.title = r.title || form.title;
+            if (r.author) form.author = r.author;
+            if (r.cover_url) form.cover_url = r.cover_url;
+            if (r.external_url) form.external_url = r.external_url;
+            metadataResults.value = [];
+            metadataLoading.value = true;
+            metadataHint.value = '正在获取页数 / 简介 / 分类...';
+            try {
+                const resp = await fetch('/api/metadata/detail?type=book&id='
+                    + encodeURIComponent(r.id));
+                const d = await resp.json();
+                if (!resp.ok) throw new Error(d.error || '详情获取失败');
+                if (d.author) form.author = d.author;
+                if (d.total_pages) form.total_pages = d.total_pages;
+                if (d.overview) form.note = d.overview;
+                // 分类优先取豆瓣标签中已存在的选项，避免污染下拉列表
+                const bookCats = categoryOptionsMap.book || [];
+                const matched = (d.tags || []).find(t => bookCats.includes(t));
+                if (matched) form.category = matched;
+                metadataHint.value = '已填充标题、作者、页数、简介、封面与链接'
+                    + (d.publisher ? '（' + d.publisher + '）' : '');
+            } catch (e) {
+                metadataHint.value = '基本信息已填充，但详情获取失败，请手动填写页数：'
+                    + (e.message || '网络错误');
+            } finally {
+                metadataLoading.value = false;
+            }
+        };
+
+        const applyVideoMetadata = async (r) => {
             form.title = r.title;
             form.cover_url = r.cover_url || '';
             form.external_url = r.external_url || '';
             // 影视的「简介」字段复用 note 列；先填搜索结果的截断简介，
             // 详情请求成功后再换成完整版，失败时至少保留这一版
-            // 无简介时保留用户已写内容，不要清空
-            if (form.type === 'video' && r.overview) form.note = r.overview;
+            if (r.overview) form.note = r.overview;
             metadataResults.value = [];
 
             const isMovie = r.media_type === 'movie';
             const formatTag = isMovie ? '电影' : '电视剧';
-            if (form.type === 'video') {
-                // media_type 决定形式标签与进度模式，并先清空两组进度字段
-                form.categories = [formatTag];
-                videoMode.value = isMovie ? 'movie' : 'tv';
-                form.total_count = ''; form.current_position = ''; form.current_minutes = '';
-                form.total_duration_min = ''; form.current_duration_min = '';
-            }
+            // media_type 决定形式标签与进度模式，并先清空两组进度字段
+            form.categories = [formatTag];
+            videoMode.value = isMovie ? 'movie' : 'tv';
+            form.total_count = ''; form.current_position = ''; form.current_minutes = '';
+            form.total_duration_min = ''; form.current_duration_min = '';
 
             metadataLoading.value = true;
             metadataHint.value = '正在获取片长 / 集数与类型标签...';
@@ -600,24 +640,21 @@ createApp({
                 const d = await resp.json();
                 if (!resp.ok) throw new Error(d.error || '详情获取失败');
 
-                if (form.type === 'video') {
-                    const tags = [formatTag];
-                    (d.genres || []).forEach(g => {
-                        const name = normalizeGenre(g);
-                        if (name && !tags.includes(name)) tags.push(name);
-                    });
-                    // TMDB 返回未知类型时动态加入选项，保证一定有对应分类
-                    ensureCategoryOptions(tags);
-                    form.categories = tags;
-                    if (d.overview) form.note = d.overview;
+                const tags = [formatTag];
+                (d.genres || []).forEach(g => {
+                    const name = normalizeGenre(g);
+                    if (name && !tags.includes(name)) tags.push(name);
+                });
+                ensureCategoryOptions(tags);
+                form.categories = tags;
+                if (d.overview) form.note = d.overview;
 
-                    if (isMovie) {
-                        form.total_duration_min = d.total_duration_min || '';
-                        form.current_duration_min = 0;
-                    } else {
-                        form.total_count = d.total_count || '';
-                        form.current_position = 1;
-                    }
+                if (isMovie) {
+                    form.total_duration_min = d.total_duration_min || '';
+                    form.current_duration_min = 0;
+                } else {
+                    form.total_count = d.total_count || '';
+                    form.current_position = 1;
                 }
                 metadataHint.value = isMovie
                     ? '已填充标题、类型、简介、片长（已看 0 分钟）、封面与链接'
@@ -629,6 +666,9 @@ createApp({
                 metadataLoading.value = false;
             }
         };
+
+        const applyMetadata = (r) => form.type === 'book'
+            ? applyBookMetadata(r) : applyVideoMetadata(r);
 
         // ---- CSV ----
         const exportCsv = async () => {
@@ -876,7 +916,7 @@ createApp({
             showAddChapter, newChapterTitle, detailChapters, detailHistory,
             activity, activityDays, recentActivity,
             heatmapWeeks, statusBars, typeBars, ratingBarHeight, overviewCards,
-            metadataEnabled, metadataLoading, metadataResults, metadataHint,
+            metadataConfig, metadataEnabled, metadataLoading, metadataResults, metadataHint,
             switchTab, setStatus, debounceLoad, loadItems, changePage,
             selectType, onCategoryChange, toggleCategory,
             toggleSearch, closeSearch, clearSearch,

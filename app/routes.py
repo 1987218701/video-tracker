@@ -47,6 +47,7 @@ def _item_payload(data, base=None):
     payload = {
         'type': pick('type', 'video'),
         'title': (pick('title') or '').strip(),
+        'author': (pick('author') or '').strip(),
         'category': pick('category', '') or '',
         'status': pick('status', '想看'),
         'total_count': _clean_int(pick('total_count')),
@@ -79,13 +80,13 @@ def _item_payload(data, base=None):
 
 INSERT_SQL = '''
     INSERT INTO items (
-        type, title, category, status,
+        type, title, author, category, status,
         total_count, current_position, current_minutes,
         total_duration_min, current_duration_min,
         total_pages, current_page,
         rating, note, cover_color, cover_url, external_url
     ) VALUES (
-        :type, :title, :category, :status,
+        :type, :title, :author, :category, :status,
         :total_count, :current_position, :current_minutes,
         :total_duration_min, :current_duration_min,
         :total_pages, :current_page,
@@ -95,7 +96,7 @@ INSERT_SQL = '''
 
 UPDATE_SQL = '''
     UPDATE items SET
-        type = :type, title = :title, category = :category, status = :status,
+        type = :type, title = :title, author = :author, category = :category, status = :status,
         total_count = :total_count, current_position = :current_position,
         current_minutes = :current_minutes,
         total_duration_min = :total_duration_min,
@@ -431,7 +432,8 @@ def update_chapter(item_id, ch_id):
             return jsonify({'error': 'body is empty'}), 400
 
         title = data.get('title', ch['title'])
-        completed = 1 if data.get('completed') else 0
+        # 未传 completed 时保留原值，避免只改标题把已完成状态清成 0
+        completed = 1 if data.get('completed', ch['completed']) else 0
         seq = data.get('seq', ch['seq'])
         db.execute(
             'UPDATE chapters SET title = ?, completed = ?, seq = ? WHERE id = ?',
@@ -503,9 +505,13 @@ def get_stats():
             'dropped': count_by_status('弃置'),
         }
 
-        type_rows = db.execute(
-            'SELECT type, status, COUNT(*) AS cnt FROM items GROUP BY type, status'
-        ).fetchall()
+        type_sql = 'SELECT type, status, COUNT(*) AS cnt FROM items'
+        type_params = []
+        if item_type:
+            type_sql += ' WHERE type = ?'
+            type_params.append(item_type)
+        type_sql += ' GROUP BY type, status'
+        type_rows = db.execute(type_sql, type_params).fetchall()
         by_type = {}
         by_type_status = {}
         for r in type_rows:
@@ -524,17 +530,37 @@ def get_stats():
             rating_params,
         ).fetchall()
         result['rating_distribution'] = {str(r['rating']): r['cnt'] for r in rating_rows}
+        # 平均分只统计已评分项；重看次数统计所有项（未评分的重看也应计入）
         agg = db.execute(
-            f'SELECT AVG(rating) AS avg, SUM(rewatch_count) AS rewatches FROM items {rating_clause}',
-            rating_params,
+            f'SELECT AVG(rating) AS avg FROM items {rating_clause}', rating_params,
         ).fetchone()
         result['avg_rating'] = round(agg['avg'], 2) if agg['avg'] else 0
-        result['rewatches'] = agg['rewatches'] or 0
-        result['added_this_month'] = db.execute(
-            "SELECT COUNT(*) FROM items WHERE substr(created_at, 1, 7) = ?",
-            (datetime.now().strftime('%Y-%m'),),
+        rewatch_clause = ' WHERE type = ?' if item_type else ''
+        result['rewatches'] = db.execute(
+            f'SELECT COALESCE(SUM(rewatch_count), 0) FROM items{rewatch_clause}',
+            params,
         ).fetchone()[0]
-        result['history_count'] = db.execute('SELECT COUNT(*) FROM history').fetchone()[0]
+
+        # created_at 是 UTC，按配置时区换算后再取月份，与热力图口径一致
+        offset_hours = int(os.environ.get('TZ_OFFSET_HOURS', '8'))
+        month = datetime.now(timezone(timedelta(hours=offset_hours))).strftime('%Y-%m')
+        modifier = f"{offset_hours:+d} hours"
+        month_clause = 'WHERE strftime("%Y-%m", created_at, ?) = ?'
+        month_params = [modifier, month]
+        if item_type:
+            month_clause += ' AND type = ?'
+            month_params.append(item_type)
+        result['added_this_month'] = db.execute(
+            f'SELECT COUNT(*) FROM items {month_clause}', month_params,
+        ).fetchone()[0]
+
+        if item_type:
+            result['history_count'] = db.execute(
+                'SELECT COUNT(*) FROM history h JOIN items i ON i.id = h.item_id WHERE i.type = ?',
+                (item_type,),
+            ).fetchone()[0]
+        else:
+            result['history_count'] = db.execute('SELECT COUNT(*) FROM history').fetchone()[0]
 
         return jsonify(result)
     except Exception as e:
@@ -547,7 +573,7 @@ def get_stats():
 # ---------------------------------------------------------------------------
 
 CSV_FIELDS = [
-    'type', 'title', 'category', 'status',
+    'type', 'title', 'author', 'category', 'status',
     'total_count', 'current_position', 'current_minutes',
     'total_duration_min', 'current_duration_min',
     'total_pages', 'current_page',
@@ -555,7 +581,7 @@ CSV_FIELDS = [
 ]
 
 CSV_HEADERS = {
-    'type': '类型', 'title': '标题', 'category': '分类', 'status': '状态',
+    'type': '类型', 'title': '标题', 'author': '作者', 'category': '分类', 'status': '状态',
     'total_count': '总集数', 'current_position': '当前集', 'current_minutes': '本集已看分钟',
     'total_duration_min': '总时长分钟', 'current_duration_min': '已看时长分钟',
     'total_pages': '总页数', 'current_page': '当前页',
@@ -651,22 +677,11 @@ def import_csv():
                     skipped += 1
                     continue
 
-                payload = {
-                    'type': item_type, 'title': title,
-                    'category': data.get('category', ''), 'status': status,
-                    'total_count': _clean_int(data.get('total_count')),
-                    'current_position': _clean_int(data.get('current_position')),
-                    'current_minutes': _clean_int(data.get('current_minutes')),
-                    'total_duration_min': _clean_int(data.get('total_duration_min')),
-                    'current_duration_min': _clean_int(data.get('current_duration_min')),
-                    'total_pages': _clean_int(data.get('total_pages')),
-                    'current_page': _clean_int(data.get('current_page')),
-                    'rating': _clean_int(data.get('rating')),
-                    'note': data.get('note', ''),
-                    'cover_color': '',
-                    'cover_url': data.get('cover_url', ''),
-                    'external_url': data.get('external_url', ''),
-                }
+                data['type'] = item_type
+                data['title'] = title
+                data['status'] = status
+                # 统一走 _item_payload：与界面新增/编辑共享校验与「已看完补满进度」语义
+                payload = _item_payload(data)
                 if payload['rating'] is not None:
                     payload['rating'] = max(0, min(5, payload['rating']))
 
@@ -689,8 +704,118 @@ def import_csv():
 
 
 # ---------------------------------------------------------------------------
-# Optional metadata lookup (TMDB)
+# Optional metadata lookup (TMDB for video / Douban for books)
 # ---------------------------------------------------------------------------
+
+# 豆瓣图书接口：无需 key，国内可直连。搜索用 subject_suggest，
+# 详情用 m.douban.com 的 rexxar JSON（字段结构化，比解析 HTML 稳）。
+DOUBAN_SUGGEST_URL = 'https://book.douban.com/j/subject_suggest'
+DOUBAN_DETAIL_URL = 'https://m.douban.com/rexxar/api/v2/book/{book_id}'
+DOUBAN_UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+             '(KHTML, like Gecko) Chrome/122.0 Safari/537.36')
+
+# book_id -> 豆瓣原始封面地址；搜索与详情都会回填，避免每次展示图片都再查一次详情
+_DOUAN_COVER_CACHE = {}
+
+
+def http_get_json(url, timeout=None, headers=None):
+    """通用 GET+JSON；超时/格式异常交由调用方降级处理"""
+    req = urllib.request.Request(url, headers=headers or {'User-Agent': DOUBAN_UA})
+    with urllib.request.urlopen(req, timeout=timeout or 8) as resp:
+        return json.loads(resp.read().decode('utf-8', 'ignore'))
+
+
+def _first(value):
+    """豆瓣详情字段多为数组（如 pages=['302']），取首个非空值"""
+    if isinstance(value, (list, tuple)):
+        for v in value:
+            if v not in (None, ''):
+                return v
+        return ''
+    return value if value not in (None, '') else ''
+
+
+def douban_search(keyword):
+    url = DOUBAN_SUGGEST_URL + '?' + urllib.parse.urlencode({'q': keyword})
+    data = http_get_json(url)
+    results = []
+    for entry in data if isinstance(data, list) else []:
+        if str(entry.get('type', '')) != 'b':  # 只取图书
+            continue
+        book_id = str(entry.get('id') or '')
+        if book_id and entry.get('pic'):
+            _DOUAN_COVER_CACHE[book_id] = entry['pic']
+        results.append({
+            'id': book_id,
+            'title': entry.get('title') or '',
+            'author': entry.get('author_name') or '',
+            'year': entry.get('year') or '',
+            'cover_url': '/api/book-cover?id=' + urllib.parse.quote(book_id)
+                if book_id else (entry.get('pic') or ''),
+            'external_url': entry.get('url') or '',
+            'overview': '',
+            'source': 'douban',
+        })
+    return results[:10]
+
+
+def douban_detail(book_id):
+    if not str(book_id).isdigit():
+        raise ValueError('invalid douban book id')
+    url = DOUBAN_DETAIL_URL.format(book_id=book_id)
+    data = http_get_json(url, headers={'User-Agent': DOUBAN_UA, 'Referer': 'https://m.douban.com/'})
+    pages = _clean_int(_first(data.get('pages')))
+    cover = (data.get('cover_url') or '')
+    if not cover and isinstance(data.get('pic'), dict):
+        cover = data['pic'].get('large') or data['pic'].get('normal') or ''
+    if cover:
+        _DOUAN_COVER_CACHE[str(book_id)] = cover
+    intro = (data.get('intro') or '').strip()
+    return {
+        'source': 'douban',
+        'title': data.get('title') or '',
+        'author': '、'.join(a for a in (data.get('author') or []) if a),
+        'publisher': '、'.join(p for p in (data.get('press') or []) if p),
+        'year': _first(data.get('pubdate')),
+        'pages': pages,
+        'total_pages': pages,
+        'overview': intro[:2000],
+        'tags': [t for t in (data.get('tags') or []) if t][:8],
+        'cover_url': '/api/book-cover?id=' + urllib.parse.quote(str(book_id)) if cover else '',
+        'direct_cover_url': cover,
+    }
+
+
+@bp.route('/book-cover', methods=['GET'])
+def book_cover():
+    """代理豆瓣封面：浏览器直连豆瓣图片会被反爬（418），后端转发并缓存"""
+    book_id = request.args.get('id', '').strip()
+    if not book_id.isdigit():
+        return jsonify({'error': 'id 无效'}), 400
+    try:
+        cover = _DOUAN_COVER_CACHE.get(book_id)
+        if not cover:
+            url = DOUBAN_DETAIL_URL.format(book_id=book_id)
+            data = http_get_json(url, headers={'User-Agent': DOUBAN_UA, 'Referer': 'https://m.douban.com/'})
+            cover = data.get('cover_url') or ''
+            if not cover and isinstance(data.get('pic'), dict):
+                cover = data['pic'].get('large') or data['pic'].get('normal') or ''
+            if cover:
+                _DOUAN_COVER_CACHE[book_id] = cover
+        if not cover:
+            return jsonify({'error': 'no cover'}), 404
+        req = urllib.request.Request(cover, headers={
+            'User-Agent': DOUBAN_UA, 'Referer': 'https://book.douban.com/',
+        })
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            content = resp.read()
+            ctype = resp.headers.get('Content-Type', 'image/jpeg')
+        return Response(content, mimetype=ctype,
+                        headers={'Cache-Control': 'public, max-age=604800'})
+    except Exception as e:
+        print(f"Error in book_cover: {e}")
+        return jsonify({'error': '封面获取失败'}), 502
+
 
 # 部分地区 api.themoviedb.org 存在 DNS 污染/不可达，api.tmdb.org 通常可用。
 # 按顺序尝试，可用 TMDB_API_BASE 覆盖首选地址。
@@ -757,18 +882,31 @@ def tmdb_error_response(e):
 
 @bp.route('/metadata/config', methods=['GET'])
 def metadata_config():
-    """前端据此决定是否显示「搜索补全」入口"""
-    return jsonify({'enabled': bool(os.environ.get('TMDB_API_KEY'))})
+    """前端据此决定各类型的「搜索补全」入口是否显示"""
+    return jsonify({
+        'enabled': bool(os.environ.get('TMDB_API_KEY')),  # 兼容旧字段，指影视
+        'video_enabled': bool(os.environ.get('TMDB_API_KEY')),
+        'book_enabled': True,  # 豆瓣图书接口免 key
+    })
 
 
 @bp.route('/metadata/search', methods=['GET'])
 def metadata_search():
-    """可选：通过 TMDB 搜索影视元数据。未配置 TMDB_API_KEY 时返回 503。"""
-    if not os.environ.get('TMDB_API_KEY'):
-        return jsonify({'error': '未配置 TMDB_API_KEY，可手动填写封面与外部链接'}), 503
+    """按 type 搜索元数据：video 走 TMDB（需 key），book 走豆瓣（免 key）"""
+    meta_type = request.args.get('type', 'video').strip()
     keyword = request.args.get('q', '').strip()
     if not keyword:
         return jsonify({'error': '请输入关键词'}), 400
+
+    if meta_type == 'book':
+        try:
+            return jsonify({'results': douban_search(keyword)})
+        except Exception as e:
+            print(f"Error in douban search: {e}")
+            return jsonify({'error': '无法连接豆瓣图书搜索（网络超时或被限制），可手动填写'}), 502
+
+    if not os.environ.get('TMDB_API_KEY'):
+        return jsonify({'error': '未配置 TMDB_API_KEY，可手动填写封面与外部链接'}), 503
 
     try:
         payload = tmdb_fetch('/search/multi', {
@@ -800,7 +938,16 @@ def metadata_search():
 
 @bp.route('/metadata/detail', methods=['GET'])
 def metadata_detail():
-    """取单条详情：电影片长 / 剧集总集数 / 多类型标签（search/multi 不含这些字段）"""
+    """取单条详情：书籍走豆瓣（作者/页数/简介/出版社），影视走 TMDB"""
+    meta_type = request.args.get('type', 'video').strip()
+    if meta_type == 'book':
+        book_id = request.args.get('id', '').strip()
+        try:
+            return jsonify(douban_detail(book_id))
+        except Exception as e:
+            print(f"Error in douban detail: {e}")
+            return jsonify({'error': '豆瓣详情获取失败，可手动填写'}), 502
+
     if not os.environ.get('TMDB_API_KEY'):
         return jsonify({'error': '未配置 TMDB_API_KEY'}), 503
     media_type = request.args.get('media_type', '').strip()

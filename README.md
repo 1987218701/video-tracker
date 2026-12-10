@@ -12,7 +12,7 @@
   不会出现让电影填「总集数」的情况）；其余为「类型标签」（动画 / 科幻 / 纪录片…）可任意叠加，
   因此「动漫类型的电影」可以记为 `电影、动画、奇幻`。
 - **教程**：章节列表（第几节 + 名称，勾选完成自动统计进度），也支持总节数 / 当前节的简式记录。
-- **书籍**：总页数 / 当前页 + 百分比进度。
+- **书籍**：作者、总页数 / 当前页 + 百分比进度。作者可手动填写，也可用「搜索补全」自动带入。
 - **通用**：`想看 / 在看 / 已看完` 三状态、五星评分、子分类选择、封面图与外部链接。
   状态选「已看完」时进度自动记为 100%，表单直接隐藏整块进度填写区（只留一条提示与已有总数摘要），
   不会出现空半行的占位；列表与详情统一显示满进度（未存满进度的历史数据同样按 100% 展示）。
@@ -31,15 +31,20 @@
   近 182 天**日历热力图**，最近动态横跨整行；宽屏 4 列、中屏 2 列、手机单列。
 - **CSV 导入导出**：UTF-8 BOM（Excel 直接打开不乱码），中文或英文表头均可，
   自动识别 UTF-8 / GBK，按 `(类型, 标题)` 跳过重复项。
-- **元数据补全（可选）**：配置 `TMDB_API_KEY` 后，影视添加页搜索并点选结果即可自动填充
-  标题、**简介**、封面、外部链接、**多类型标签**，并按类型自动带出进度初始值：
-  - 电影 → 从详情接口取 `runtime` 填入「总时长」，「已看时长」默认 `0`；
-  - 电视剧 → 取 `number_of_episodes` 填入「总集数」，「当前看到」默认 `1`。
+- **元数据补全**：添加页标题右侧「搜索补全」，按当前类型自动选数据源：
+  - **书籍 → 豆瓣读书（免 key，国内直连）**：点选结果填入标题、**作者**、封面、豆瓣链接，
+    再从详情补齐**总页数**、**简介**、**出版社**、题材标签。豆瓣图片有防盗链，
+    后端 `/api/book-cover?id=` 做代理缓存后再展示，前端无需额外配置。豆瓣不可达时降级为手动填写。
+  - **影视 → TMDB（需 `TMDB_API_KEY`）**：配置 key 后搜索并点选结果即可自动填充
+    标题、**简介**、封面、外部链接、**多类型标签**，并按类型自动带出进度初始值：
+    - 电影 → 从详情接口取 `runtime` 填入「总时长」，「已看时长」默认 `0`；
+    - 电视剧 → 取 `number_of_episodes` 填入「总集数」，「当前看到」默认 `1`。
 
-  搜索接口只返回标题与类型 id（含截断简介），片长 / 集数 / 完整简介需再调详情接口；
-  详情失败时降级为「截断简介 + 已填基本信息 + 提示手动填写」，TMDB 无简介时不会清空用户已写内容。
-  简介存于 `items.note` 列（无需迁移），界面上影视显示为「简介」，教程 / 书籍仍为「备注」。
-  TMDB 返回的未知类型会自动加入可选项，中英/复合类型名按别名表归一化。未配置 key 时仍可手动填写。
+  两类数据源的简介 / 备注都存于 `items.note` 列（无需迁移）：影视显示为「简介」，
+  书籍在补全后显示书籍简介、手动填写时仍为「备注」，教程始终是「备注」。
+  详情失败时降级为「已填基本信息 + 提示手动填写」，无简介时不会清空用户已写内容。
+  TMDB 返回的未知类型会自动加入可选项，中英/复合类型名按别名表归一化；
+  影视未配置 key、或豆瓣不可达时均不影响其他功能，可手动填写。
 - **PWA**：可安装到桌面 / 主屏，Service Worker 采用「网络优先、失败回退缓存」，避免旧版 JS/CSS 残留。
 - 响应式布局，适配桌面与手机。
 
@@ -59,6 +64,7 @@
 | id | 主键 |
 | type | `video` / `tutorial` / `book` |
 | title | 标题 |
+| author | 作者（书籍用；影视/教程留空），可由豆瓣补全或手动填写 |
 | category | 子分类。教程/书籍为单选值；影视存**多标签**，用顿号 `、` 拼接（如 `电影、动画、家庭、奇幻`），沿用原 TEXT 字段无需迁移，也避免与 CSV 逗号分隔冲突 |
 | status | `想看` / `在看` / `已看完`；`弃置` 为历史兼容值，界面不再提供 |
 | total_count | 总集数 / 总节数 |
@@ -95,7 +101,7 @@
 | created_at | 时间戳 |
 
 > **存量库平滑升级**：`init_db()` 通过 `PRAGMA table_info(items)` 检查列，
-> 自动 `ALTER TABLE ADD COLUMN` 补齐 `cover_url` / `external_url` / `rewatch_count`，
+> 自动 `ALTER TABLE ADD COLUMN` 补齐 `cover_url` / `external_url` / `rewatch_count` / `author`，
 > 并 `CREATE TABLE IF NOT EXISTS history`；旧数据不会丢失，无需手工执行 SQL。
 
 ## API
@@ -119,9 +125,11 @@
 | GET | `/api/recent-activity?limit=12` | 最近动态（历史 join 标题） |
 | GET | `/api/export?type=` | 导出 CSV（UTF-8 BOM，中文表头） |
 | POST | `/api/import` | 导入 CSV，`multipart/form-data` 字段名 `file` |
-| GET | `/api/metadata/config` | 返回 `{enabled}`，前端据此显示「搜索补全」 |
-| GET | `/api/metadata/search?q=` | TMDB 搜索 `/3/search/multi`（未配置 key 返回 503） |
+| GET | `/api/metadata/config` | 返回 `{enabled, video_enabled, book_enabled}`，前端据此显示各类型「搜索补全」 |
+| GET | `/api/metadata/search?type=book\|video&q=` | `book` 走豆瓣 `subject_suggest`（免 key）；`video` 走 TMDB `/3/search/multi`（未配置 key 返回 503） |
+| GET | `/api/metadata/detail?type=book&id=` | 豆瓣图书详情：返回 `author` / `publisher` / `pages`(=`total_pages`) / `year` / `tags[]` / `overview` / `cover_url`（代理路径） |
 | GET | `/api/metadata/detail?media_type=movie\|tv&id=` | TMDB 详情：电影返回 `runtime` / `total_duration_min` / `current_duration_min=0`；剧集返回 `number_of_episodes` / `total_count` / `current_position=1`；两者均返回 `genres[]` 与完整 `overview`（未配置 key 返回 503，参数非法返回 400） |
+| GET | `/api/book-cover?id=<豆瓣ID>` | 豆瓣封面代理（绕过防盗链，带缓存一周），失败返回 502/404 |
 | GET | `/health` | 健康检查 |
 | GET | `/manifest.json` `/sw.js` `/icon.svg` | PWA 资源（`/sw.js` 返回 `no-cache`） |
 
