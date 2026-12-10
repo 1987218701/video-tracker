@@ -44,6 +44,9 @@ ITEM_MIGRATIONS = {
     'external_url': "TEXT DEFAULT ''",
     'rewatch_count': 'INTEGER DEFAULT 0',
     'author': "TEXT DEFAULT ''",  # 书籍作者（元数据补全与手动填写共用）
+    'subtitle': "TEXT DEFAULT ''",  # 书籍副标题（豆瓣 subtitle / book_subtitle）
+    'douban_rating': 'REAL DEFAULT NULL',  # 豆瓣评分（10 分制，区别于用户自己的 rating 星级）
+    'rating_count': 'INTEGER DEFAULT NULL',  # 豆瓣评分人数
 }
 
 
@@ -73,6 +76,9 @@ def init_db():
                 type TEXT NOT NULL DEFAULT 'video',
                 title TEXT NOT NULL,
                 author TEXT DEFAULT '',
+                subtitle TEXT DEFAULT '',
+                douban_rating REAL DEFAULT NULL,
+                rating_count INTEGER DEFAULT NULL,
                 category TEXT DEFAULT '',
                 status TEXT DEFAULT '想看',
                 total_count INTEGER DEFAULT NULL,

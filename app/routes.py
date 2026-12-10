@@ -35,6 +35,16 @@ def _clean_int(value):
         return None
 
 
+def _clean_float(value):
+    """把前端传来的值规范成 float 或 None（豆瓣 10 分制评分用）"""
+    if value is None or value == '':
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _item_payload(data, base=None):
     """从请求体提取写入数据库的字段；base 为现有行（用于 PUT 保留未传字段）"""
     def pick(key, default=None):
@@ -48,6 +58,9 @@ def _item_payload(data, base=None):
         'type': pick('type', 'video'),
         'title': (pick('title') or '').strip(),
         'author': (pick('author') or '').strip(),
+        'subtitle': (pick('subtitle') or '').strip(),
+        'douban_rating': _clean_float(pick('douban_rating')),
+        'rating_count': _clean_int(pick('rating_count')),
         'category': pick('category', '') or '',
         'status': pick('status', '想看'),
         'total_count': _clean_int(pick('total_count')),
@@ -80,13 +93,15 @@ def _item_payload(data, base=None):
 
 INSERT_SQL = '''
     INSERT INTO items (
-        type, title, author, category, status,
+        type, title, author, subtitle, douban_rating, rating_count,
+        category, status,
         total_count, current_position, current_minutes,
         total_duration_min, current_duration_min,
         total_pages, current_page,
         rating, note, cover_color, cover_url, external_url
     ) VALUES (
-        :type, :title, :author, :category, :status,
+        :type, :title, :author, :subtitle, :douban_rating, :rating_count,
+        :category, :status,
         :total_count, :current_position, :current_minutes,
         :total_duration_min, :current_duration_min,
         :total_pages, :current_page,
@@ -96,7 +111,9 @@ INSERT_SQL = '''
 
 UPDATE_SQL = '''
     UPDATE items SET
-        type = :type, title = :title, author = :author, category = :category, status = :status,
+        type = :type, title = :title, author = :author, subtitle = :subtitle,
+        douban_rating = :douban_rating, rating_count = :rating_count,
+        category = :category, status = :status,
         total_count = :total_count, current_position = :current_position,
         current_minutes = :current_minutes,
         total_duration_min = :total_duration_min,
@@ -139,7 +156,7 @@ def list_items():
         sort_map = {
             'updated': 'updated_at DESC',
             'created': 'created_at DESC',
-            'rating': 'rating DESC',
+            'rating': 'CASE WHEN douban_rating IS NULL THEN 1 ELSE 0 END, douban_rating DESC, rating DESC',
             'title': 'title ASC',
         }
         query += ' ORDER BY ' + sort_map.get(sort, sort_map['updated'])
@@ -663,7 +680,8 @@ def get_stats():
 # ---------------------------------------------------------------------------
 
 CSV_FIELDS = [
-    'type', 'title', 'author', 'category', 'status',
+    'type', 'title', 'author', 'subtitle', 'douban_rating', 'rating_count',
+    'category', 'status',
     'total_count', 'current_position', 'current_minutes',
     'total_duration_min', 'current_duration_min',
     'total_pages', 'current_page',
@@ -671,7 +689,9 @@ CSV_FIELDS = [
 ]
 
 CSV_HEADERS = {
-    'type': '类型', 'title': '标题', 'author': '作者', 'category': '分类', 'status': '状态',
+    'type': '类型', 'title': '标题', 'author': '作者', 'subtitle': '副标题',
+    'douban_rating': '豆瓣评分', 'rating_count': '豆瓣评分人数',
+    'category': '分类', 'status': '状态',
     'total_count': '总集数', 'current_position': '当前集', 'current_minutes': '本集已看分钟',
     'total_duration_min': '总时长分钟', 'current_duration_min': '已看时长分钟',
     'total_pages': '总页数', 'current_page': '当前页',
@@ -885,6 +905,9 @@ def douban_detail(book_id):
         'source': 'douban',
         'title': data.get('title') or '',
         'author': '、'.join(a for a in (data.get('author') or []) if a),
+        'subtitle': (data.get('book_subtitle') or _first(data.get('subtitle')) or '').strip(),
+        'douban_rating': _clean_float((data.get('rating') or {}).get('value')),
+        'rating_count': _clean_int((data.get('rating') or {}).get('count')),
         'publisher': '、'.join(p for p in (data.get('press') or []) if p),
         'year': _first(data.get('pubdate')),
         'pages': pages,

@@ -66,6 +66,13 @@ createApp({
             ['文学', /文学|诗歌|散文|随笔|小说集|诺贝尔文学/],
             ['技术', /技术|工程|机械|电子|建筑|电路/],
         ];
+        // 评分人数格式化：519883 -> 51.9万，用于豆瓣评分展示
+        const formatRatingCount = (n) => {
+            const v = Number(n) || 0;
+            if (v >= 10000) return (v / 10000).toFixed(1).replace(/\.0$/, '') + '万人';
+            return v ? v + '人' : '';
+        };
+
         const inferBookCategories = (title, intro, tags) => {
             const text = ((title || '') + ' ' + (intro || '').slice(0, 400)).toLowerCase();
             const found = [];
@@ -144,11 +151,13 @@ createApp({
         const filters = reactive({ keyword: '', status: '', sort: 'updated' });
 
         const defaultForm = () => ({
-            type: 'video', title: '', author: '', category: '其他', categories: ['电视剧'], status: '想看',
+            type: 'video', title: '', author: '', subtitle: '',
+            douban_rating: null, rating_count: null,
+            category: '其他', categories: ['电视剧'], status: '想看',
             total_count: '', current_position: '', current_minutes: '',
             total_duration_min: '', current_duration_min: '',
             total_pages: '', current_page: '',
-            rating: 0, note: '', cover_url: '', external_url: '',
+            note: '', cover_url: '', external_url: '',
         });
         const form = reactive(defaultForm());
 
@@ -510,6 +519,9 @@ createApp({
                 .forEach(t => { if (t && !opts.includes(t)) opts.push(t); });
             Object.assign(form, {
                 type: item.type, title: item.title, author: item.author ?? '',
+                subtitle: item.subtitle ?? '',
+                douban_rating: item.douban_rating ?? null,
+                rating_count: item.rating_count ?? null,
                 category: item.category || opts[0],
                 categories: (item.type === 'video' || item.type === 'book')
                     ? splitCategoryTags(item.category) : [],
@@ -523,7 +535,7 @@ createApp({
                 total_duration_min: item.total_duration_min ?? '',
                 current_duration_min: item.current_duration_min ?? '',
                 total_pages: item.total_pages ?? '', current_page: item.current_page ?? '',
-                rating: item.rating ?? 0, note: item.note ?? '',
+                note: item.note ?? '',
                 cover_url: item.cover_url ?? '', external_url: item.external_url ?? '',
             });
             if (item.type === 'video') {
@@ -558,6 +570,9 @@ createApp({
 
                 const payload = {
                     type: form.type, title: form.title.trim(), author: form.author.trim(),
+                    subtitle: form.subtitle.trim(),
+                    douban_rating: toNum(form.douban_rating),
+                    rating_count: toNum(form.rating_count),
                     // 影视/书籍多选标签用顿号拼成字符串存储，兼容原有 TEXT 字段与 CSV
                     category: (form.type === 'video' || form.type === 'book')
                         ? form.categories.join('、')
@@ -570,7 +585,6 @@ createApp({
                     current_duration_min: toNum(form.current_duration_min),
                     total_pages: toNum(form.total_pages),
                     current_page: toNum(form.current_page),
-                    rating: form.rating || null,
                     note: form.note.trim(),
                     cover_url: form.cover_url.trim(),
                     external_url: form.external_url.trim(),
@@ -673,6 +687,9 @@ createApp({
                 const d = await resp.json();
                 if (!resp.ok) throw new Error(d.error || '详情获取失败');
                 if (d.author) form.author = d.author;
+                if (d.subtitle) form.subtitle = d.subtitle;
+                if (d.douban_rating != null) form.douban_rating = d.douban_rating;
+                if (d.rating_count != null) form.rating_count = d.rating_count;
                 if (d.total_pages) form.total_pages = d.total_pages;
                 if (d.overview) form.note = d.overview;
                 // 分类：豆瓣 tags + 书名/简介关键词推断，自动选中对应类型标签
@@ -690,8 +707,12 @@ createApp({
                 const chInfo = pendingChapters.value.length
                     ? '、目录 ' + pendingChapters.value.length + ' 章（已看 0 章，可在下方填写）'
                     : '（无目录，按页数记录）';
+                const scoreInfo = d.douban_rating != null
+                    ? '、豆瓣 ' + d.douban_rating + ' 分'
+                        + (d.rating_count ? '（' + formatRatingCount(d.rating_count) + '评价）' : '')
+                    : '';
                 metadataHint.value = '已填充分类、作者、页数、简介、封面与链接'
-                    + (d.publisher ? '（' + d.publisher + '）' : '') + chInfo;
+                    + (d.publisher ? '（' + d.publisher + '）' : '') + scoreInfo + chInfo;
             } catch (e) {
                 metadataHint.value = '基本信息已填充，但详情获取失败，请手动填写页数：'
                     + (e.message || '网络错误');
@@ -917,10 +938,7 @@ createApp({
         const overviewCards = computed(() => {
             const total = stats.total || 0;
             const share = (n) => total ? Math.min(100, Math.round((n || 0) / total * 100)) : 0;
-            const rated = Object.values(stats.rating_distribution || {})
-                .reduce((sum, n) => sum + (Number(n) || 0), 0);
             const completion = share(stats.completed);
-            const avg = stats.avg_rating || 0;
             return [
                 {
                     label: '总记录', icon: '\u25A4', tone: 'blue',
@@ -939,12 +957,6 @@ createApp({
                     value: stats.completed || 0, unit: '条',
                     percent: completion,
                     foot: `完成率 ${completion}% · 重看 ${stats.rewatches || 0} 次`,
-                },
-                {
-                    label: '平均评分', icon: '\u2605', tone: 'amber',
-                    value: avg || '\u2014', unit: avg ? '分' : '',
-                    percent: Math.round(avg / 5 * 100),
-                    foot: `已评分 ${rated} 条 · 满分 5 分`,
                 },
             ];
         });
@@ -976,12 +988,6 @@ createApp({
             }));
         });
 
-        const ratingBarHeight = (count) => {
-            const dist = stats.rating_distribution || {};
-            const max = Math.max(1, ...Object.values(dist));
-            return Math.round((count || 0) / max * 100);
-        };
-
         onMounted(() => {
             loadItems();
             loadStats();
@@ -1002,7 +1008,7 @@ createApp({
             currentTabLabel, currentTabIcon,
             showAddChapter, newChapterTitle, detailChapters, detailHistory,
             activity, activityDays, recentActivity,
-            heatmapWeeks, statusBars, typeBars, ratingBarHeight, overviewCards,
+            heatmapWeeks, statusBars, typeBars, overviewCards,
             metadataConfig, metadataEnabled, metadataLoading, metadataResults, metadataHint,
             switchTab, setStatus, debounceLoad, loadItems, changePage,
             selectType, onCategoryChange, toggleCategory,
@@ -1014,7 +1020,7 @@ createApp({
             searchMetadata, applyMetadata,
             formatTime, historyColor,
             typeColor, typeLabel, typeClass, statusClass, statusIcon,
-            getProgressText, getProgressPercent,
+            getProgressText, getProgressPercent, formatRatingCount,
         };
     }
 }).mount('#app');

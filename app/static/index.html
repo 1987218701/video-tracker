@@ -70,7 +70,7 @@
         <select class="sort-select" v-model="filters.sort" @change="loadItems">
             <option value="updated">最近更新</option>
             <option value="created">最近添加</option>
-            <option value="rating">评分最高</option>
+            <option value="rating">豆瓣评分最高</option>
             <option value="title">标题排序</option>
         </select>
     </div>
@@ -167,20 +167,6 @@
                     </div>
                 </div>
 
-                <div class="panel">
-                    <div class="panel-head"><h3>评分分布</h3><span class="panel-note">满分 5 星</span></div>
-                    <div class="rating-bars">
-                        <div class="rating-bar-col" v-for="n in 5" :key="n">
-                            <div class="rating-bar-value">{{ stats.rating_distribution[n] || 0 }}</div>
-                            <div class="rating-bar-track">
-                                <div class="rating-bar-fill"
-                                    :style="{height: ratingBarHeight(stats.rating_distribution[n] || 0) + '%'}"></div>
-                            </div>
-                            <div class="rating-bar-label">{{ n }}★</div>
-                        </div>
-                    </div>
-                </div>
-
                 <div class="panel panel--wide">
                     <div class="panel-head">
                         <h3>最近动态</h3>
@@ -228,6 +214,7 @@
 
                         <h3 class="card-title">{{ item.title }}</h3>
                         <p class="card-author" v-if="item.author">{{ item.author }}</p>
+                        <p class="card-subtitle" v-if="item.subtitle">{{ item.subtitle }}</p>
                         <p class="card-category" v-if="item.category">{{ item.category }}</p>
 
                         <div class="card-progress" v-if="getProgressText(item)">
@@ -240,11 +227,11 @@
                         </div>
 
                         <div class="card-bottom">
-                            <div class="rating" v-if="item.rating">
-                                <span v-for="n in 5" :key="n"
-                                    :class="['star', {filled: n <= item.rating}]">&#9733;</span>
+                            <div class="douban-score" v-if="item.douban_rating != null">
+                                <span class="douban-score-label">豆瓣</span>
+                                <strong>{{ item.douban_rating }}</strong>
+                                <span class="douban-score-count" v-if="item.rating_count">{{ formatRatingCount(item.rating_count) }}评价</span>
                             </div>
-                            <span v-else class="no-rating">未评分</span>
                             <div class="card-actions">
                                 <button class="btn-mini" @click.stop="openEditDialog(item)">编辑</button>
                                 <button class="btn-mini btn-danger-mini" @click.stop="confirmDelete(item)">删除</button>
@@ -348,15 +335,6 @@
                                 :value="form.status">{{ form.status }}（历史）</option>
                         </select>
                     </div>
-                    <div class="form-group">
-                        <label class="form-label">评分</label>
-                        <div class="star-picker">
-                            <span v-for="n in 5" :key="n"
-                                :class="['star-lg', {filled: n <= (form.rating || 0)}]"
-                                @click="form.rating = n"
-                                @dblclick="form.rating = 0">&#9733;</span>
-                        </div>
-                    </div>
                 </div>
 
                 <p class="form-hint completed-tip" v-if="isCompleted">
@@ -427,6 +405,18 @@
                         <label class="form-label">作者</label>
                         <input type="text" v-model="form.author" class="form-input"
                             placeholder="如 刘慈欣（可选，可由搜索补全）">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">副标题</label>
+                        <input type="text" v-model="form.subtitle" class="form-input"
+                            placeholder="如 “地球往事”三部曲之一（可选，可由搜索补全）">
+                    </div>
+                    <div class="form-group" v-if="form.douban_rating != null">
+                        <label class="form-label">豆瓣评分</label>
+                        <div class="douban-score-form">
+                            <strong>{{ form.douban_rating }}</strong><span> / 10</span>
+                            <span v-if="form.rating_count">· {{ formatRatingCount(form.rating_count) }}人评价</span>
+                        </div>
                     </div>
                 </div>
 
@@ -520,10 +510,12 @@
                     <span class="detail-category" v-if="detailItem.category">{{ detailItem.category }}</span>
                 </div>
                 <p class="detail-author" v-if="detailItem.author">{{ detailItem.author }}</p>
+                <p class="detail-subtitle" v-if="detailItem.subtitle">{{ detailItem.subtitle }}</p>
 
-                <div class="detail-rating" v-if="detailItem.rating">
-                    <span v-for="n in 5" :key="n"
-                        :class="['star-lg', {filled: n <= detailItem.rating}]">&#9733;</span>
+                <div class="detail-douban-score" v-if="detailItem.douban_rating != null">
+                    <span class="douban-score-label">豆瓣评分</span>
+                    <strong>{{ detailItem.douban_rating }}</strong><span class="douban-score-max"> / 10</span>
+                    <span class="douban-score-count" v-if="detailItem.rating_count">{{ formatRatingCount(detailItem.rating_count) }}人评价</span>
                 </div>
 
                 <div class="detail-progress" v-if="getProgressText(detailItem)">
@@ -617,6 +609,10 @@
                         <span class="delete-info-label">作者</span>
                         <span class="delete-info-value">{{ deletingItem.author }}</span>
                     </div>
+                    <div class="delete-info-row" v-if="deletingItem.subtitle">
+                        <span class="delete-info-label">副标题</span>
+                        <span class="delete-info-value">{{ deletingItem.subtitle }}</span>
+                    </div>
                     <div class="delete-info-row" v-if="deletingItem.category">
                         <span class="delete-info-label">分类</span>
                         <span class="delete-info-value">{{ deletingItem.category }}</span>
@@ -625,10 +621,10 @@
                         <span class="delete-info-label">状态</span>
                         <span :class="['status-tag', statusClass(deletingItem.status)]">{{ deletingItem.status }}</span>
                     </div>
-                    <div class="delete-info-row" v-if="deletingItem.rating">
+                    <div class="delete-info-row" v-if="deletingItem.douban_rating != null">
                         <span class="delete-info-label">评分</span>
                         <span class="delete-info-value">
-                            <span v-for="n in 5" :key="n" :class="['star', {filled: n <= deletingItem.rating}]">&#9733;</span>
+                            豆瓣 {{ deletingItem.douban_rating }}<span v-if="deletingItem.rating_count">（{{ formatRatingCount(deletingItem.rating_count) }}人）</span>
                         </span>
                     </div>
                     <div class="delete-info-row" v-if="getProgressText(deletingItem)">
