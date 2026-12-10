@@ -44,9 +44,16 @@ createApp({
             { value: 'book', label: '书籍', icon: '\u{1F4D6}' },
         ];
 
-        const categoryOptionsMap = {
+        const categoryOptionsMap = reactive({
             tutorial: ['编程', '设计', '语言', '音乐', '其他'],
             book: ['小说', '技术', '历史', '哲学', '传记', '其他'],
+        });
+        // 豆瓣补全的目录暂存：书籍保存拿到 id 后才能批量写入 chapters 表
+        const pendingChapters = ref([]);
+        const ensureBookCategoryOptions = (tags) => {
+            (tags || []).forEach(t => {
+                if (t && !categoryOptionsMap.book.includes(t)) categoryOptionsMap.book.push(t);
+            });
         };
 
         // 影视分类：形式标签（电影/电视剧，互斥，决定进度模式）+ 可选的类型标签（可多选）
@@ -218,6 +225,10 @@ createApp({
                 return '';
             }
             if (item.type === 'book') {
+                // 有目录章节时按章显示进度，页数作为无目录时的兜底
+                if (item.chapter_total) {
+                    return '已读 ' + (item.chapter_done || 0) + '/' + item.chapter_total + ' 章';
+                }
                 if (item.total_pages) return '第 ' + (item.current_page || 0) + '/' + item.total_pages + ' 页';
                 if (item.current_page) return '第 ' + item.current_page + ' 页';
                 return '';
@@ -238,8 +249,13 @@ createApp({
             if (item.type === 'tutorial' && item.total_count) {
                 return Math.min(100, Math.round((item.current_position || 0) / item.total_count * 100));
             }
-            if (item.type === 'book' && item.total_pages) {
-                return Math.min(100, Math.round((item.current_page || 0) / item.total_pages * 100));
+            if (item.type === 'book') {
+                if (item.chapter_total) {
+                    return Math.min(100, Math.round((item.chapter_done || 0) / item.chapter_total * 100));
+                }
+                if (item.total_pages) {
+                    return Math.min(100, Math.round((item.current_page || 0) / item.total_pages * 100));
+                }
             }
             return null;
         };
@@ -379,6 +395,7 @@ createApp({
         // ---- Form ----
         const selectType = (type) => {
             form.type = type;
+            pendingChapters.value = [];
             form.total_count = '';
             form.current_position = '';
             form.current_minutes = '';
@@ -444,6 +461,7 @@ createApp({
 
         const openAddDialog = () => {
             editingItem.value = null;
+            pendingChapters.value = [];
             Object.assign(form, defaultForm());
             const t = activeTab.value !== 'stats' ? activeTab.value : 'video';
             form.type = t;
@@ -458,6 +476,9 @@ createApp({
         const openEditDialog = (item) => {
             editingItem.value = item;
             const opts = categoryOptionsMap[item.type] || [''];
+            pendingChapters.value = [];
+            // 补全带回的分类可能不在预设下拉里，动态加入，避免编辑时被重置
+            if (item.category && !opts.includes(item.category)) opts.push(item.category);
             Object.assign(form, {
                 type: item.type, title: item.title, author: item.author ?? '',
                 category: item.type === 'video'
@@ -537,6 +558,21 @@ createApp({
                     });
                 }
                 if (!resp.ok) throw new Error('save failed');
+                const saved = await resp.json();
+
+                // 书籍补全带回目录：保存后写入章节表。编辑时 replace 覆盖旧目录
+                if (form.type === 'book' && pendingChapters.value.length && saved && saved.id) {
+                    const impResp = await fetch('/api/items/' + saved.id + '/chapters/import', {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            titles: pendingChapters.value,
+                            replace: true,
+                            completed_all: form.status === '已看完',
+                        }),
+                    });
+                    if (!impResp.ok) throw new Error('import chapters failed');
+                    pendingChapters.value = [];
+                }
 
                 showToast(editingItem.value ? '更新成功' : '添加成功');
                 dialogVisible.value = false;
@@ -599,12 +635,18 @@ createApp({
                 if (d.author) form.author = d.author;
                 if (d.total_pages) form.total_pages = d.total_pages;
                 if (d.overview) form.note = d.overview;
-                // 分类优先取豆瓣标签中已存在的选项，避免污染下拉列表
-                const bookCats = categoryOptionsMap.book || [];
-                const matched = (d.tags || []).find(t => bookCats.includes(t));
-                if (matched) form.category = matched;
+                // 分类：把豆瓣标签加入下拉并取第一个作为分类；没有标签时保留手填值
+                const tags = d.tags || d.categories || [];
+                if (tags.length) {
+                    ensureBookCategoryOptions(tags);
+                    form.category = tags[0];
+                }
+                // 目录：暂存，保存后写入章节表；详情里可逐章打卡
+                pendingChapters.value = Array.isArray(d.chapters) ? d.chapters.slice(0, 1000) : [];
+                const chInfo = pendingChapters.value.length
+                    ? '、目录 ' + pendingChapters.value.length + ' 章（保存后可按章打卡）' : '（无目录，按页数）';
                 metadataHint.value = '已填充标题、作者、页数、简介、封面与链接'
-                    + (d.publisher ? '（' + d.publisher + '）' : '');
+                    + (d.publisher ? '（' + d.publisher + '）' : '') + chInfo;
             } catch (e) {
                 metadataHint.value = '基本信息已填充，但详情获取失败，请手动填写页数：'
                     + (e.message || '网络错误');
@@ -721,7 +763,7 @@ createApp({
             showAddChapter.value = false;
             newChapterTitle.value = '';
             detailHistory.value = [];
-            if (item.type === 'tutorial') await loadChapters(item.id);
+            if (item.type === 'tutorial' || item.type === 'book') await loadChapters(item.id);
             await loadDetailHistory(item.id);
         };
 

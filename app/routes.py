@@ -151,6 +151,21 @@ def list_items():
 
         rows = db.execute(query, params).fetchall()
         items = [serialize_item(row) for row in rows]
+
+        # 附带章节统计（total/done）：书籍按章节显示进度用。一次聚合查询，避免 N+1
+        if items:
+            ids = [it['id'] for it in items]
+            placeholders = ','.join('?' for _ in ids)
+            stat_rows = db.execute(
+                f'SELECT item_id, COUNT(*) AS total, COALESCE(SUM(completed), 0) AS done '
+                f'FROM chapters WHERE item_id IN ({placeholders}) GROUP BY item_id', ids
+            ).fetchall()
+            stats = {r['item_id']: r for r in stat_rows}
+            for it in items:
+                s = stats.get(it['id'])
+                it['chapter_total'] = s['total'] if s else 0
+                it['chapter_done'] = s['done'] if s else 0
+
         return jsonify({'items': items, 'total': total, 'page': page, 'per_page': per_page})
     except Exception as e:
         print(f"Error in list_items: {e}")
@@ -469,6 +484,51 @@ def delete_chapter(item_id, ch_id):
         return jsonify({'error': 'Internal error'}), 500
 
 
+@bp.route('/items/<int:item_id>/chapters/import', methods=['POST'])
+def import_chapters(item_id):
+    """批量导入章节（书籍目录补全用）。replace=true 时先清空旧章节再写入。"""
+    try:
+        db = get_db()
+        row = db.execute('SELECT * FROM items WHERE id = ?', (item_id,)).fetchone()
+        if row is None:
+            return jsonify({'error': 'not found'}), 404
+        data = request.get_json()
+        if not data:
+            return jsonify({'error': 'body is empty'}), 400
+        titles = data.get('titles') or []
+        if not isinstance(titles, list):
+            return jsonify({'error': 'titles must be a list'}), 400
+        titles = [str(t).strip() for t in titles if str(t).strip()][:1000]
+        if not titles:
+            return jsonify({'error': 'no chapter titles'}), 400
+
+        replace = bool(data.get('replace'))
+        if replace:
+            db.execute('DELETE FROM chapters WHERE item_id = ?', (item_id,))
+            start = 0
+        else:
+            start = db.execute(
+                'SELECT MAX(seq) FROM chapters WHERE item_id = ?', (item_id,)
+            ).fetchone()[0] or 0
+
+        completed_all = 1 if bool(data.get('completed_all')) else 0
+        for i, title in enumerate(titles, 1):
+            db.execute(
+                'INSERT INTO chapters (item_id, seq, title, completed) VALUES (?, ?, ?, ?)',
+                (item_id, start + i, title, completed_all),
+            )
+        add_history(db, item_id, 'chapter', f'导入目录，共 {len(titles)} 章')
+        db.commit()
+
+        rows = db.execute(
+            'SELECT * FROM chapters WHERE item_id = ? ORDER BY seq ASC', (item_id,)
+        ).fetchall()
+        return jsonify([dict(ch) for ch in rows]), 201
+    except Exception as e:
+        print(f"Error in import_chapters: {e}")
+        return jsonify({'error': 'Internal error'}), 500
+
+
 # ---------------------------------------------------------------------------
 # Stats
 # ---------------------------------------------------------------------------
@@ -759,6 +819,26 @@ def douban_search(keyword):
     return results[:10]
 
 
+def _parse_catalog(text):
+    """把豆瓣目录纯文本拆成章节标题列表。
+    目录形如「1.科学边界\\n2.台球」或「第一章 概述」，按行取非空、长度合理的行。
+    """
+    if not text:
+        return []
+    titles = []
+    for raw in str(text).replace('\r', '').split('\n'):
+        line = raw.strip()
+        if not line or len(line) > 120:
+            continue
+        # 过滤纯分隔线 / 页码行（无字母数字或汉字）
+        if not any(ch.isalnum() for ch in line):
+            continue
+        titles.append(line)
+        if len(titles) >= 1000:
+            break
+    return titles
+
+
 def douban_detail(book_id):
     if not str(book_id).isdigit():
         raise ValueError('invalid douban book id')
@@ -781,6 +861,9 @@ def douban_detail(book_id):
         'total_pages': pages,
         'overview': intro[:2000],
         'tags': [t for t in (data.get('tags') or []) if t][:8],
+        'categories': [t for t in (data.get('tags') or []) if t][:8],
+        # 目录（章节标题列表）：豆瓣目录是纯文本，按行拆成标题；缺失时为空列表
+        'chapters': _parse_catalog(data.get('catalog')),
         'cover_url': '/api/book-cover?id=' + urllib.parse.quote(str(book_id)) if cover else '',
         'direct_cover_url': cover,
     }

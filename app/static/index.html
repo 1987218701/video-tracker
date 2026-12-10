@@ -439,6 +439,7 @@
                                 placeholder="如 120" min="0">
                         </div>
                     </div>
+                    <p class="form-hint">在上面用「搜索补全」选书，会自动导入豆瓣目录，保存后可在详情里按章打卡；无目录时按页数记录。</p>
                 </div>
 
                 <div class="form-row">
@@ -515,9 +516,9 @@
                     <p>{{ detailItem.note }}</p>
                 </div>
 
-                <div class="chapters-section" v-if="detailItem.type === 'tutorial'">
+                <div class="chapters-section" v-if="detailItem.type === 'tutorial' || detailItem.type === 'book'">
                     <div class="chapters-header">
-                        <span class="section-title">章节列表</span>
+                        <span class="section-title">{{ detailItem.type === 'book' ? '阅读目录' : '章节列表' }}</span>
                         <button class="btn-mini" @click="showAddChapter = !showAddChapter">+ 章节</button>
                     </div>
 
@@ -532,13 +533,13 @@
                             <label class="chapter-check">
                                 <input type="checkbox" :checked="ch.completed === 1"
                                     @change="toggleChapter(ch)">
-                                <span class="chapter-seq">第{{ ch.seq }}节</span>
+                                <span class="chapter-seq">第{{ ch.seq }}{{ detailItem.type === 'book' ? '章' : '节' }}</span>
                                 <span :class="['chapter-title', {done: ch.completed === 1}]">{{ ch.title }}</span>
                             </label>
                             <button class="btn-mini btn-danger-mini" @click="deleteChapter(ch)">删</button>
                         </div>
                     </div>
-                    <p v-else class="form-hint">还没有章节，点击「+ 章节」添加</p>
+                    <p v-else class="form-hint">{{ detailItem.type === 'book' ? '还没有目录，可在编辑时用「搜索补全」自动导入，或手动添加' : '还没有章节，点击「+ 章节」添加' }}</p>
                 </div>
 
                 <div class="chapters-section">
